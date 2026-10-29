@@ -4,13 +4,15 @@ Pick an SSH connection from a menu with the arrow keys and get straight into the
 
 ## Install
 
-Requires Go and `sshpass` (only for connections with a password).
+Works on Linux, macOS and Windows. Requires Go and an `ssh` client (preinstalled on macOS and Windows 10+), plus `sshpass` for password logins on Linux/macOS (`brew install sshpass` needs a third-party tap, e.g. `brew install hudochenkov/sshpass/sshpass`).
 
 ```bash
 go install github.com/Temutjin2k/ssh-manager@latest
 ```
 
-The binary lands in `$(go env GOPATH)/bin` (usually `~/go/bin`); make sure it is in your `PATH`.
+The binary lands in `$(go env GOPATH)/bin` (usually `~/go/bin`, `%USERPROFILE%\go\bin` on Windows); make sure it is in your `PATH`.
+
+On Windows `sshpass` does not exist, so ssh asks for the password itself (the sudo step afterwards still runs automatically). Use SSH keys where you can. The config lives in `%USERPROFILE%\.config\ssh-manager\conf.yaml`.
 
 ## Config
 

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"golang.org/x/term"
@@ -27,6 +26,7 @@ type conn struct {
 }
 
 func main() {
+	initTerminal()
 	flagPath := flag.String("c", "", "path to config (default: ~/.config/ssh-manager/conf.yaml, then ./conf.yaml)")
 	flag.Parse()
 	path := configPath(*flagPath)
@@ -594,8 +594,7 @@ func connect(c conn) {
 	if err != nil {
 		fatal(err)
 	}
-	// Replace this process so the shell returns to the user's terminal on exit.
-	fatal(syscall.Exec(bin, args, os.Environ()))
+	fatal(run(bin, args))
 }
 
 func fatal(err error) {
