@@ -569,6 +569,7 @@ func connect(c conn) {
 		target = c.User + "@" + c.Host
 	}
 	// sshpass exits silently (code 6) on the unknown-host-key prompt, so never let ssh ask.
+	var remoteCmd string
 	args := []string{"ssh", "-o", "StrictHostKeyChecking=accept-new"}
 	if c.Port != 0 {
 		args = append(args, "-p", fmt.Sprint(c.Port))
@@ -576,15 +577,19 @@ func connect(c conn) {
 	if c.Password != "" && (c.Sudo == nil || *c.Sudo) {
 		// Prime sudo's timestamp in the same tty so later sudo calls in this session skip the prompt.
 		quoted := "'" + strings.ReplaceAll(c.Password, "'", `'\''`) + "'"
-		args = append(args, "-t", target,
-			fmt.Sprintf(`printf '%%s\n' %s | sudo -S -v -p ''; exec "${SHELL:-sh}" -l`, quoted))
+		remoteCmd = fmt.Sprintf(`printf '%%s\n' %s | sudo -S -v -p ''; exec "${SHELL:-sh}" -l`, quoted)
+		args = append(args, "-t", target, remoteCmd)
 	} else {
 		args = append(args, target)
 	}
 
 	if c.Password != "" {
 		if _, err := exec.LookPath("sshpass"); err != nil {
-			fmt.Fprintln(os.Stderr, "sshpass not found, falling back to manual password prompt")
+			code, err := nativeSSH(c, remoteCmd)
+			if err != nil {
+				fatal(err)
+			}
+			os.Exit(code)
 		} else {
 			args = append([]string{"sshpass", "-p", c.Password}, args...)
 		}
