@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -31,16 +32,18 @@ func main() {
 	flag.Parse()
 	path := configPath(*flagPath)
 
+	sel, focus := 0, 0
 	for {
 		conns, err := load(path)
 		if err != nil {
 			fatal(err)
 		}
 
-		act, idx, ok := choose(conns)
+		act, idx, ok := choose(conns, sel, focus)
 		if !ok {
 			return
 		}
+		sel, focus = 0, 0
 		switch act {
 		case actConnect:
 			connect(conns[idx])
@@ -50,6 +53,17 @@ func main() {
 			err = saveConnection(path, conns, &conns[idx])
 		case actDelete:
 			err = deleteConnection(path, conns[idx])
+		case actCopy:
+			err = copyConnection(path, conns, conns[idx])
+			sel = idx + 2
+		case actUp:
+			to := max(idx-1, 0)
+			err = moveConnection(path, conns[idx], to-idx)
+			sel, focus = to+1, btnUp
+		case actDown:
+			to := min(idx+1, len(conns)-1)
+			err = moveConnection(path, conns[idx], to-idx)
+			sel, focus = to+1, btnDown
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
@@ -113,9 +127,21 @@ const (
 	actAdd
 	actEdit
 	actDelete
+	actCopy
+	actUp
+	actDown
 )
 
-func choose(conns []conn) (action, int, bool) {
+// Focus positions of the buttons on the selected row; 0 is the row itself.
+const (
+	btnEdit = iota + 1
+	btnDelete
+	btnCopy
+	btnUp
+	btnDown
+)
+
+func choose(conns []conn, sel, focus int) (action, int, bool) {
 	fd := int(os.Stdin.Fd())
 	old, err := term.MakeRaw(fd)
 	if err != nil {
@@ -136,8 +162,6 @@ func choose(conns []conn) (action, int, bool) {
 		width = max(width, utf8.RuneCountInString(lines[i+1]))
 	}
 
-	// focus 0 is the row itself; 1 and 2 are the [edit] and [delete] buttons on the selected row.
-	sel, focus := 0, 0
 	button := func(focused bool, code, label string) string {
 		if focused {
 			code = "7;" + code
@@ -160,13 +184,18 @@ func choose(conns []conn) (action, int, bool) {
 			fmt.Printf("\r\033[K%s%s%s\033[0m", style, marker, line)
 			if row == sel && row > 0 {
 				pad := strings.Repeat(" ", width-utf8.RuneCountInString(line)+3)
-				fmt.Print(pad, button(focus == 1, "33", "[edit]"), "  ", button(focus == 2, "31", "[delete]"))
+				fmt.Print(pad,
+					button(focus == btnEdit, "33", "[edit]"), "  ",
+					button(focus == btnDelete, "31", "[delete]"), "  ",
+					button(focus == btnCopy, "32", "[copy]"), "  ",
+					button(focus == btnUp, "36", "[↑]"), " ",
+					button(focus == btnDown, "36", "[↓]"))
 			}
 			fmt.Print("\r\n")
 		}
 	}
 
-	fmt.Print("\033[1mSelect connection\033[0m  \033[2m↑/↓ move · ←/→ edit/delete · Enter select · q quit\033[0m\r\n")
+	fmt.Print("\033[1mSelect connection\033[0m  \033[2m↑/↓ move · ←/→ actions · Enter select · q quit\033[0m\r\n")
 	fmt.Print("\033[?25l")
 	draw(true)
 
@@ -183,7 +212,7 @@ func choose(conns []conn) (action, int, bool) {
 			sel, focus = (sel+1)%rows, 0
 		case n == 3 && buf[0] == 27 && buf[1] == '[' && buf[2] == 'C', n == 1 && buf[0] == 'l':
 			if sel > 0 {
-				focus = min(focus+1, 2)
+				focus = min(focus+1, btnDown)
 			}
 		case n == 3 && buf[0] == 27 && buf[1] == '[' && buf[2] == 'D', n == 1 && buf[0] == 'h':
 			focus = max(focus-1, 0)
@@ -191,10 +220,15 @@ func choose(conns []conn) (action, int, bool) {
 			switch {
 			case sel == 0:
 				return actAdd, 0, true
-			case focus == 1:
+			case focus == btnEdit:
 				return actEdit, sel - 1, true
-			case focus == 2:
+			case focus == btnDelete:
 				return actDelete, sel - 1, true
+			case focus >= btnCopy:
+				// These redraw the menu right away, so erase it to avoid stacking copies.
+				fmt.Printf("\033[%dA\r\033[J", rows+1)
+				act := map[int]action{btnCopy: actCopy, btnUp: actUp, btnDown: actDown}[focus]
+				return act, sel - 1, true
 			}
 			return actConnect, sel - 1, true
 		case n == 1 && (buf[0] == 'q' || buf[0] == 3):
@@ -501,6 +535,41 @@ func deleteConnection(path string, c conn) error {
 		fmt.Printf("Deleted %q\n\n", c.Name)
 	}
 	return err
+}
+
+func copyConnection(path string, existing []conn, c conn) error {
+	name := c.Name + " copy"
+	for hasName(existing, name) {
+		name += " copy"
+	}
+	return updateConns(path, func(m *yaml.Node) error {
+		i := pairIndex(m, c.Name)
+		if i < 0 {
+			return fmt.Errorf("%s not found in config", c.Name)
+		}
+		val := *m.Content[i+1]
+		val.Anchor, val.HeadComment, val.LineComment, val.FootComment = "", "", "", ""
+		key := &yaml.Node{Kind: yaml.ScalarNode, Value: name}
+		m.Content = slices.Insert(m.Content, i+2, key, &val)
+		return nil
+	})
+}
+
+// moveConnection shifts c by delta positions, where delta is -1, 0 or 1.
+func moveConnection(path string, c conn, delta int) error {
+	if delta == 0 {
+		return nil
+	}
+	return updateConns(path, func(m *yaml.Node) error {
+		i := pairIndex(m, c.Name)
+		j := i + 2*delta
+		if i < 0 || j < 0 || j+1 >= len(m.Content) {
+			return fmt.Errorf("cannot move %s", c.Name)
+		}
+		m.Content[i], m.Content[j] = m.Content[j], m.Content[i]
+		m.Content[i+1], m.Content[j+1] = m.Content[j+1], m.Content[i+1]
+		return nil
+	})
 }
 
 func hasName(conns []conn, name string) bool {
